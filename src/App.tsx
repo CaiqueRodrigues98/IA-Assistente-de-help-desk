@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import { Avatar } from "./components/Avatar";
 import type { EstadoAvatar } from "./types";
 
@@ -9,7 +9,18 @@ type MensagemChat = {
 };
 
 type RespostaChat = {
-  resposta: string;
+  tipo: "trecho";
+  conteudo: string;
+};
+
+type EventoStream =
+  | RespostaChat
+  | { tipo: "fim" }
+  | { tipo: "erro"; mensagem: string };
+
+type MensagemAPI = {
+  role: "user" | "assistant";
+  content: string;
 };
 
 const estilos = `
@@ -266,10 +277,35 @@ const estilos = `
 
 const rotulosEstado: Record<EstadoAvatar, string> = {
   parado: "Estou aqui quando precisar.",
-  ouvindo: "Pode falar, estou ouvindo.",
+  ouvindo: "Estou acompanhando sua mensagem.",
   pensando: "Um instante, estou pensando.",
   falando: "Aqui vai a resposta!",
 };
+
+function interpretarEvento(data: string): EventoStream {
+  let valor: unknown;
+  try {
+    valor = JSON.parse(data);
+  } catch {
+    throw new Error("O servidor enviou um trecho em formato inválido.");
+  }
+
+  if (typeof valor !== "object" || valor === null || !("tipo" in valor)) {
+    throw new Error("O servidor enviou um evento inválido.");
+  }
+
+  if (valor.tipo === "trecho" && "conteudo" in valor && typeof valor.conteudo === "string") {
+    return { tipo: "trecho", conteudo: valor.conteudo };
+  }
+  if (valor.tipo === "fim") {
+    return { tipo: "fim" };
+  }
+  if (valor.tipo === "erro" && "mensagem" in valor && typeof valor.mensagem === "string") {
+    return { tipo: "erro", mensagem: valor.mensagem };
+  }
+
+  throw new Error("O servidor enviou um evento desconhecido.");
+}
 
 export function App() {
   const [estado, setEstado] = useState<EstadoAvatar>("parado");
@@ -278,30 +314,15 @@ export function App() {
   const [aguardando, setAguardando] = useState(false);
   const [erro, setErro] = useState("");
   const proximoId = useRef(0);
-  const temporizadorFalando = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(
-    () => () => {
-      if (temporizadorFalando.current !== null) {
-        clearTimeout(temporizadorFalando.current);
-      }
-    },
-    [],
-  );
-
-  function cancelarRetornoAoParado() {
-    if (temporizadorFalando.current !== null) {
-      clearTimeout(temporizadorFalando.current);
-      temporizadorFalando.current = null;
-    }
-  }
 
   function adicionarMensagem(autor: MensagemChat["autor"], conteudo: string) {
     proximoId.current += 1;
+    const id = proximoId.current;
     setMensagens((atuais) => [
       ...atuais,
-      { id: proximoId.current, autor, texto: conteudo },
+      { id, autor, texto: conteudo },
     ]);
+    return id;
   }
 
   async function enviarMensagem(evento: React.FormEvent<HTMLFormElement>) {
@@ -311,7 +332,6 @@ export function App() {
       return;
     }
 
-    cancelarRetornoAoParado();
     adicionarMensagem("usuario", mensagem);
     setTexto("");
     setErro("");
@@ -319,27 +339,87 @@ export function App() {
     setEstado("pensando");
 
     try {
+      const historico: MensagemAPI[] = [
+        ...mensagens.map<MensagemAPI>((item) => ({
+          role: item.autor === "usuario" ? "user" : "assistant",
+          content: item.texto,
+        })),
+        { role: "user", content: mensagem },
+      ];
       const respostaHttp = await fetch("/api/chat", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ mensagem }),
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "text/event-stream",
+        },
+        body: JSON.stringify({ historico }),
       });
 
       if (!respostaHttp.ok) {
         throw new Error(`O servidor respondeu com o erro ${respostaHttp.status}.`);
       }
 
-      const dados: RespostaChat = await respostaHttp.json();
-      if (typeof dados.resposta !== "string" || !dados.resposta.trim()) {
-        throw new Error("O servidor retornou uma resposta inválida.");
+      const leitor = respostaHttp.body?.getReader();
+      if (!leitor) {
+        throw new Error("O servidor não iniciou a transmissão da resposta.");
       }
 
-      adicionarMensagem("assistente", dados.resposta);
-      setEstado("falando");
-      temporizadorFalando.current = setTimeout(() => {
-        setEstado("parado");
-        temporizadorFalando.current = null;
-      }, 3000);
+      const decodificador = new TextDecoder();
+      let buffer = "";
+      let idResposta: number | null = null;
+      let recebeuFim = false;
+
+      while (true) {
+        const { value, done } = await leitor.read();
+        buffer += decodificador.decode(value, { stream: !done });
+        buffer = buffer.replace(/\r\n/g, "\n");
+
+        let separador = buffer.indexOf("\n\n");
+        while (separador !== -1) {
+          const eventoTexto = buffer.slice(0, separador);
+          buffer = buffer.slice(separador + 2);
+          const data = eventoTexto
+            .split("\n")
+            .filter((linha) => linha.startsWith("data:"))
+            .map((linha) => linha.slice(5).trimStart())
+            .join("\n");
+
+          if (data) {
+            const eventoStream = interpretarEvento(data);
+            if (eventoStream.tipo === "erro") {
+              throw new Error(eventoStream.mensagem);
+            }
+            if (eventoStream.tipo === "fim") {
+              recebeuFim = true;
+              break;
+            }
+
+            if (idResposta === null) {
+              idResposta = adicionarMensagem("assistente", eventoStream.conteudo);
+            } else {
+              const respostaId = idResposta;
+              setMensagens((atuais) =>
+                atuais.map((item) =>
+                  item.id === respostaId
+                    ? { ...item, texto: item.texto + eventoStream.conteudo }
+                    : item,
+                ),
+              );
+            }
+            setEstado("falando");
+          }
+
+          separador = buffer.indexOf("\n\n");
+        }
+
+        if (done || recebeuFim) {
+          break;
+        }
+      }
+
+      if (!recebeuFim) {
+        throw new Error("A transmissão foi encerrada antes da resposta terminar.");
+      }
     } catch (falha) {
       if (falha instanceof TypeError) {
         setErro(
@@ -352,8 +432,8 @@ export function App() {
             : "Ocorreu um erro inesperado ao falar com o backend.",
         );
       }
-      setEstado("parado");
     } finally {
+      setEstado("parado");
       setAguardando(false);
     }
   }
@@ -361,7 +441,6 @@ export function App() {
   function atualizarTexto(valor: string) {
     setTexto(valor);
     if (!aguardando) {
-      cancelarRetornoAoParado();
       setEstado(valor.trim() ? "ouvindo" : "parado");
     }
   }
@@ -375,7 +454,7 @@ export function App() {
             <p className="eyebrow">Assistente virtual</p>
             <h1>Assistente de help desk</h1>
             <p className="subtitle">
-              Envie sua dúvida sobre senha, VPN ou impressora.
+              Descreva sua dúvida para receber orientações passo a passo.
             </p>
           </header>
 
@@ -393,7 +472,7 @@ export function App() {
                 Escreva sua mensagem e pressione Enter ou clique em Enviar.
               </p>
 
-              <div className="chat-history" aria-live="polite" aria-relevant="additions">
+              <div className="chat-history" aria-live="polite" aria-relevant="additions text">
                 {mensagens.length === 0 ? (
                   <p className="empty-chat">
                     Sua conversa aparecerá aqui. Como posso ajudar?
