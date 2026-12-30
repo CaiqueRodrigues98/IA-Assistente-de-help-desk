@@ -1,19 +1,15 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Avatar } from "./components/Avatar";
 import type { EstadoAvatar } from "./types";
 
-const estados: { valor: EstadoAvatar; rotulo: string }[] = [
-  { valor: "parado", rotulo: "Parado" },
-  { valor: "ouvindo", rotulo: "Ouvindo" },
-  { valor: "pensando", rotulo: "Pensando" },
-  { valor: "falando", rotulo: "Falando" },
-];
+type MensagemChat = {
+  id: number;
+  autor: "usuario" | "assistente";
+  texto: string;
+};
 
-const mensagens: Record<EstadoAvatar, string> = {
-  parado: "Estou aqui quando precisar.",
-  ouvindo: "Pode falar, estou ouvindo.",
-  pensando: "Um instante, estou pensando.",
-  falando: "Aqui vai a resposta!",
+type RespostaChat = {
+  resposta: string;
 };
 
 const estilos = `
@@ -38,7 +34,8 @@ const estilos = `
     margin: 0;
   }
 
-  button {
+  button,
+  input {
     font: inherit;
   }
 
@@ -50,7 +47,7 @@ const estilos = `
   }
 
   .assistant {
-    width: min(100%, 900px);
+    width: min(100%, 1000px);
   }
 
   .intro {
@@ -81,13 +78,13 @@ const estilos = `
 
   .content-grid {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr);
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr);
     gap: 20px;
     align-items: stretch;
   }
 
   .avatar-panel,
-  .controls-panel {
+  .chat-panel {
     border: 1px solid #e8e2f2;
     border-radius: 24px;
     background: #ffffff;
@@ -96,7 +93,7 @@ const estilos = `
 
   .avatar-panel {
     display: flex;
-    min-height: 340px;
+    min-height: 420px;
     flex-direction: column;
     align-items: center;
     justify-content: center;
@@ -117,75 +114,119 @@ const estilos = `
     color: #4c1d95;
     font-size: 1.05rem;
     font-weight: 700;
+    text-align: center;
   }
 
-  .controls-panel {
-    padding: clamp(22px, 4vw, 34px);
+  .chat-panel {
+    display: flex;
+    min-height: 420px;
+    flex-direction: column;
+    padding: clamp(20px, 4vw, 30px);
   }
 
-  .controls-panel h2 {
+  .chat-panel h2 {
     margin: 0;
     font-size: 1.15rem;
   }
 
-  .instructions {
-    margin: 8px 0 20px;
+  .chat-instructions {
+    margin: 8px 0 18px;
     color: #655f70;
     line-height: 1.5;
   }
 
-  .state-list {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .chat-history {
+    display: flex;
+    min-height: 190px;
+    max-height: 340px;
+    flex: 1;
+    flex-direction: column;
     gap: 12px;
+    overflow-y: auto;
+    padding: 4px 2px 16px;
   }
 
-  .state-button {
-    min-height: 52px;
-    border: 1px solid #dcd5e8;
-    border-radius: 14px;
-    background: #ffffff;
-    color: #373143;
-    cursor: pointer;
-    font-weight: 650;
-    transition: border-color 180ms ease, background-color 180ms ease, color 180ms ease, transform 180ms ease;
+  .empty-chat {
+    margin: auto;
+    color: #777181;
+    text-align: center;
   }
 
-  .state-button:hover {
-    border-color: #8b5cf6;
-    transform: translateY(-1px);
+  .chat-message {
+    max-width: 88%;
+    margin: 0;
+    padding: 12px 15px;
+    border-radius: 16px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
   }
 
-  .state-button[aria-pressed="true"] {
-    border-color: #6d28d9;
+  .chat-message.usuario {
+    align-self: flex-end;
+    border-bottom-right-radius: 5px;
     background: #6d28d9;
     color: #ffffff;
   }
 
-  .state-button:focus-visible {
+  .chat-message.assistente {
+    align-self: flex-start;
+    border: 1px solid #e8e2f2;
+    border-bottom-left-radius: 5px;
+    background: #f7f5fb;
+    color: #211d2b;
+  }
+
+  .chat-form {
+    display: flex;
+    gap: 10px;
+    padding-top: 14px;
+    border-top: 1px solid #eeeaf4;
+  }
+
+  .chat-input {
+    width: 100%;
+    min-width: 0;
+    min-height: 48px;
+    padding: 10px 14px;
+    border: 1px solid #dcd5e8;
+    border-radius: 14px;
+    background: #ffffff;
+    color: #211d2b;
+  }
+
+  .chat-input:focus-visible,
+  .send-button:focus-visible {
     outline: 3px solid #c4b5fd;
     outline-offset: 3px;
   }
 
-  .response {
-    min-height: 72px;
-    margin-top: 20px;
-    padding: 16px;
+  .send-button {
+    min-width: 96px;
+    min-height: 48px;
+    padding: 0 16px;
+    border: 0;
     border-radius: 14px;
-    background: #f7f5fb;
-  }
-
-  .response-label {
-    margin: 0 0 5px;
-    color: #655f70;
-    font-size: 0.78rem;
+    background: #6d28d9;
+    color: #ffffff;
+    cursor: pointer;
     font-weight: 700;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
+    transition: background-color 180ms ease, opacity 180ms ease;
   }
 
-  .response-text {
-    margin: 0;
+  .send-button:hover:not(:disabled) {
+    background: #5b21b6;
+  }
+
+  .send-button:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+
+  .chat-error {
+    margin: 12px 0 0;
+    color: #b42318;
+    font-size: 0.92rem;
     line-height: 1.5;
   }
 
@@ -205,10 +246,14 @@ const estilos = `
     .avatar {
       width: min(100%, 230px);
     }
+
+    .chat-panel {
+      min-height: 400px;
+    }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    *,
+    * ,
     *::before,
     *::after {
       scroll-behavior: auto !important;
@@ -219,8 +264,107 @@ const estilos = `
   }
 `;
 
+const rotulosEstado: Record<EstadoAvatar, string> = {
+  parado: "Estou aqui quando precisar.",
+  ouvindo: "Pode falar, estou ouvindo.",
+  pensando: "Um instante, estou pensando.",
+  falando: "Aqui vai a resposta!",
+};
+
 export function App() {
   const [estado, setEstado] = useState<EstadoAvatar>("parado");
+  const [texto, setTexto] = useState("");
+  const [mensagens, setMensagens] = useState<MensagemChat[]>([]);
+  const [aguardando, setAguardando] = useState(false);
+  const [erro, setErro] = useState("");
+  const proximoId = useRef(0);
+  const temporizadorFalando = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (temporizadorFalando.current !== null) {
+        clearTimeout(temporizadorFalando.current);
+      }
+    },
+    [],
+  );
+
+  function cancelarRetornoAoParado() {
+    if (temporizadorFalando.current !== null) {
+      clearTimeout(temporizadorFalando.current);
+      temporizadorFalando.current = null;
+    }
+  }
+
+  function adicionarMensagem(autor: MensagemChat["autor"], conteudo: string) {
+    proximoId.current += 1;
+    setMensagens((atuais) => [
+      ...atuais,
+      { id: proximoId.current, autor, texto: conteudo },
+    ]);
+  }
+
+  async function enviarMensagem(evento: React.FormEvent<HTMLFormElement>) {
+    evento.preventDefault();
+    const mensagem = texto.trim();
+    if (!mensagem || aguardando) {
+      return;
+    }
+
+    cancelarRetornoAoParado();
+    adicionarMensagem("usuario", mensagem);
+    setTexto("");
+    setErro("");
+    setAguardando(true);
+    setEstado("pensando");
+
+    try {
+      const respostaHttp = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mensagem }),
+      });
+
+      if (!respostaHttp.ok) {
+        throw new Error(`O servidor respondeu com o erro ${respostaHttp.status}.`);
+      }
+
+      const dados: RespostaChat = await respostaHttp.json();
+      if (typeof dados.resposta !== "string" || !dados.resposta.trim()) {
+        throw new Error("O servidor retornou uma resposta inválida.");
+      }
+
+      adicionarMensagem("assistente", dados.resposta);
+      setEstado("falando");
+      temporizadorFalando.current = setTimeout(() => {
+        setEstado("parado");
+        temporizadorFalando.current = null;
+      }, 3000);
+    } catch (falha) {
+      if (falha instanceof TypeError) {
+        setErro(
+          "Não foi possível conectar ao backend. Verifique se a API está rodando em http://127.0.0.1:8000.",
+        );
+      } else {
+        setErro(
+          falha instanceof Error
+            ? `Não foi possível obter a resposta: ${falha.message}`
+            : "Ocorreu um erro inesperado ao falar com o backend.",
+        );
+      }
+      setEstado("parado");
+    } finally {
+      setAguardando(false);
+    }
+  }
+
+  function atualizarTexto(valor: string) {
+    setTexto(valor);
+    if (!aguardando) {
+      cancelarRetornoAoParado();
+      setEstado(valor.trim() ? "ouvindo" : "parado");
+    }
+  }
 
   return (
     <>
@@ -228,10 +372,10 @@ export function App() {
       <main className="page">
         <div className="assistant">
           <header className="intro">
-            <p className="eyebrow">Demonstração de portfólio</p>
+            <p className="eyebrow">Assistente virtual</p>
             <h1>Assistente de help desk</h1>
             <p className="subtitle">
-              Escolha um estado para ver o avatar reagir.
+              Envie sua dúvida sobre senha, VPN ou impressora.
             </p>
           </header>
 
@@ -239,36 +383,58 @@ export function App() {
             <section className="avatar-panel" aria-label="Avatar do assistente">
               <Avatar estado={estado} />
               <p className="status" aria-live="polite">
-                {mensagens[estado]}
+                {rotulosEstado[estado]}
               </p>
             </section>
 
-            <section className="controls-panel" aria-labelledby="controls-title">
-              <h2 id="controls-title">Estados do assistente</h2>
-              <p className="instructions">
-                Use os botões para alternar entre as animações.
+            <section className="chat-panel" aria-labelledby="chat-title">
+              <h2 id="chat-title">Conversa</h2>
+              <p className="chat-instructions">
+                Escreva sua mensagem e pressione Enter ou clique em Enviar.
               </p>
 
-              <div className="state-list">
-                {estados.map(({ valor, rotulo }) => (
-                  <button
-                    key={valor}
-                    className="state-button"
-                    type="button"
-                    aria-pressed={estado === valor}
-                    onClick={() => setEstado(valor)}
-                  >
-                    {rotulo}
-                  </button>
-                ))}
+              <div className="chat-history" aria-live="polite" aria-relevant="additions">
+                {mensagens.length === 0 ? (
+                  <p className="empty-chat">
+                    Sua conversa aparecerá aqui. Como posso ajudar?
+                  </p>
+                ) : (
+                  mensagens.map((mensagem) => (
+                    <p
+                      key={mensagem.id}
+                      className={`chat-message ${mensagem.autor}`}
+                    >
+                      {mensagem.texto}
+                    </p>
+                  ))
+                )}
               </div>
 
-              <div className="response">
-                <p className="response-label">Estado atual</p>
-                <p className="response-text" aria-live="polite">
-                  {mensagens[estado]}
+              <form className="chat-form" onSubmit={enviarMensagem}>
+                <input
+                  className="chat-input"
+                  type="text"
+                  value={texto}
+                  onChange={(evento) => atualizarTexto(evento.target.value)}
+                  placeholder="Digite sua mensagem..."
+                  aria-label="Sua mensagem"
+                  autoComplete="off"
+                  disabled={aguardando}
+                />
+                <button
+                  className="send-button"
+                  type="submit"
+                  disabled={aguardando || !texto.trim()}
+                >
+                  {aguardando ? "Aguarde..." : "Enviar"}
+                </button>
+              </form>
+
+              {erro && (
+                <p className="chat-error" role="alert">
+                  {erro}
                 </p>
-              </div>
+              )}
             </section>
           </div>
         </div>
